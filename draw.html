@@ -1,0 +1,1168 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>HANDY AI — Gesture Canvas</title>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/hands.js" crossorigin="anonymous"></script>
+<script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils@0.3.1640029074/camera_utils.js" crossorigin="anonymous"></script>
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Share+Tech+Mono&family=Rajdhani:wght@300;400;600;700&display=swap');
+
+  :root {
+    --neon-green: #00ff9f;
+    --neon-cyan: #00e5ff;
+    --neon-magenta: #ff00c8;
+    --neon-orange: #ff6600;
+    --neon-yellow: #ffee00;
+    --bg: #020810;
+    --grid: rgba(0,255,159,0.04);
+    --panel-bg: rgba(2,8,16,0.85);
+    --panel-border: rgba(0,229,255,0.2);
+  }
+
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+
+  body {
+    background: var(--bg);
+    color: var(--neon-green);
+    font-family: 'Share Tech Mono', monospace;
+    overflow: hidden;
+    width: 100vw;
+    height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+
+  /* Scanline overlay */
+  body::before {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: repeating-linear-gradient(
+      0deg,
+      transparent,
+      transparent 2px,
+      rgba(0,0,0,0.15) 2px,
+      rgba(0,0,0,0.15) 4px
+    );
+    pointer-events: none;
+    z-index: 9999;
+  }
+
+  /* CRT vignette */
+  body::after {
+    content: '';
+    position: fixed;
+    inset: 0;
+    background: radial-gradient(ellipse at center, transparent 60%, rgba(0,0,0,0.7) 100%);
+    pointer-events: none;
+    z-index: 9998;
+  }
+
+  #header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    padding: 10px 20px;
+    border-bottom: 1px solid var(--panel-border);
+    background: var(--panel-bg);
+    backdrop-filter: blur(8px);
+    z-index: 100;
+    flex-shrink: 0;
+  }
+
+  #logo {
+    font-family: 'Rajdhani', sans-serif;
+    font-weight: 700;
+    font-size: 22px;
+    letter-spacing: 4px;
+    color: var(--neon-cyan);
+    text-shadow: 0 0 20px var(--neon-cyan), 0 0 40px rgba(0,229,255,0.3);
+  }
+
+  #logo span {
+    color: var(--neon-green);
+    text-shadow: 0 0 20px var(--neon-green);
+  }
+
+  #status-bar {
+    display: flex;
+    align-items: center;
+    gap: 20px;
+    font-size: 11px;
+    letter-spacing: 1px;
+  }
+
+  .status-item {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    color: rgba(0,229,255,0.6);
+  }
+
+  .status-dot {
+    width: 6px; height: 6px;
+    border-radius: 50%;
+    background: #333;
+    transition: background 0.3s, box-shadow 0.3s;
+  }
+
+  .status-dot.active {
+    background: var(--neon-green);
+    box-shadow: 0 0 8px var(--neon-green);
+    animation: pulse-dot 1.5s infinite;
+  }
+
+  @keyframes pulse-dot {
+    0%,100% { opacity: 1; }
+    50% { opacity: 0.4; }
+  }
+
+  #mode-selector {
+    display: flex;
+    gap: 4px;
+    background: rgba(0,0,0,0.4);
+    padding: 3px;
+    border: 1px solid var(--panel-border);
+  }
+
+  .mode-btn {
+    font-family: 'Rajdhani', sans-serif;
+    font-weight: 600;
+    font-size: 13px;
+    letter-spacing: 2px;
+    padding: 5px 16px;
+    background: transparent;
+    border: 1px solid transparent;
+    color: rgba(0,229,255,0.5);
+    cursor: pointer;
+    transition: all 0.2s;
+    text-transform: uppercase;
+  }
+
+  .mode-btn:hover {
+    color: var(--neon-cyan);
+    border-color: rgba(0,229,255,0.3);
+  }
+
+  .mode-btn.active {
+    background: rgba(0,229,255,0.1);
+    border-color: var(--neon-cyan);
+    color: var(--neon-cyan);
+    text-shadow: 0 0 10px var(--neon-cyan);
+    box-shadow: 0 0 15px rgba(0,229,255,0.2) inset;
+  }
+
+  #canvas-container {
+    position: relative;
+    flex: 1;
+    overflow: hidden;
+  }
+
+  /* Grid background */
+  #canvas-container::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image:
+      linear-gradient(var(--grid) 1px, transparent 1px),
+      linear-gradient(90deg, var(--grid) 1px, transparent 1px);
+    background-size: 40px 40px;
+    pointer-events: none;
+    z-index: 0;
+  }
+
+  canvas {
+    position: absolute;
+    top: 0; left: 0;
+    width: 100%; height: 100%;
+  }
+
+  #video-canvas {
+    z-index: 1;
+    opacity: 0.18;
+    filter: saturate(0) contrast(1.4);
+    transform: scaleX(-1);
+  }
+
+  #effect-canvas { z-index: 2; }
+  #draw-canvas   { z-index: 3; }
+  #overlay-canvas{ z-index: 4; }
+
+  /* Hidden video source */
+  #webcam { display: none; }
+
+  #hud {
+    position: absolute;
+    bottom: 0; left: 0; right: 0;
+    display: flex;
+    align-items: flex-end;
+    justify-content: space-between;
+    padding: 12px 20px;
+    z-index: 10;
+    pointer-events: none;
+  }
+
+  #gesture-display {
+    font-family: 'Rajdhani', sans-serif;
+    font-weight: 600;
+    font-size: 15px;
+    letter-spacing: 3px;
+    color: var(--neon-magenta);
+    text-shadow: 0 0 15px var(--neon-magenta);
+    text-transform: uppercase;
+    min-height: 24px;
+    transition: opacity 0.3s;
+  }
+
+  #hint-panel {
+    background: var(--panel-bg);
+    border: 1px solid var(--panel-border);
+    padding: 10px 14px;
+    font-size: 10px;
+    letter-spacing: 1px;
+    color: rgba(0,229,255,0.5);
+    line-height: 1.8;
+    min-width: 200px;
+  }
+
+  #hint-panel .hint-title {
+    color: var(--neon-cyan);
+    font-family: 'Rajdhani', sans-serif;
+    font-size: 12px;
+    font-weight: 700;
+    letter-spacing: 3px;
+    margin-bottom: 6px;
+  }
+
+  #hint-panel .hint-line { display: flex; gap: 8px; }
+  #hint-panel .hint-icon { color: var(--neon-green); width: 14px; }
+
+  #fps-counter {
+    position: absolute;
+    top: 12px; right: 20px;
+    font-size: 10px;
+    color: rgba(0,255,159,0.3);
+    z-index: 10;
+    pointer-events: none;
+    letter-spacing: 2px;
+  }
+
+  #loading-screen {
+    position: fixed;
+    inset: 0;
+    background: var(--bg);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    z-index: 10000;
+    gap: 24px;
+  }
+
+  #loading-screen .load-title {
+    font-family: 'Rajdhani', sans-serif;
+    font-weight: 700;
+    font-size: 48px;
+    letter-spacing: 10px;
+    color: var(--neon-cyan);
+    text-shadow: 0 0 40px var(--neon-cyan), 0 0 80px rgba(0,229,255,0.2);
+  }
+
+  #loading-screen .load-title span { color: var(--neon-green); text-shadow: 0 0 40px var(--neon-green); }
+
+  .load-bar-track {
+    width: 300px;
+    height: 2px;
+    background: rgba(0,229,255,0.15);
+    position: relative;
+    overflow: hidden;
+  }
+
+  .load-bar-fill {
+    position: absolute;
+    top: 0; left: -100%;
+    width: 100%; height: 100%;
+    background: linear-gradient(90deg, transparent, var(--neon-cyan), var(--neon-green));
+    animation: load-sweep 1.8s ease-in-out infinite;
+  }
+
+  @keyframes load-sweep {
+    0% { left: -100%; }
+    100% { left: 100%; }
+  }
+
+  .load-status {
+    font-size: 11px;
+    letter-spacing: 3px;
+    color: rgba(0,229,255,0.5);
+  }
+
+  #start-btn {
+    font-family: 'Rajdhani', sans-serif;
+    font-weight: 700;
+    font-size: 16px;
+    letter-spacing: 5px;
+    padding: 14px 40px;
+    background: transparent;
+    border: 1px solid var(--neon-green);
+    color: var(--neon-green);
+    text-transform: uppercase;
+    cursor: pointer;
+    display: none;
+    transition: all 0.3s;
+    text-shadow: 0 0 10px var(--neon-green);
+    box-shadow: 0 0 20px rgba(0,255,159,0.1);
+  }
+
+  #start-btn:hover {
+    background: rgba(0,255,159,0.1);
+    box-shadow: 0 0 30px rgba(0,255,159,0.3);
+  }
+
+  #notification {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    transform: translate(-50%, -50%);
+    font-family: 'Rajdhani', sans-serif;
+    font-weight: 700;
+    font-size: 32px;
+    letter-spacing: 6px;
+    text-transform: uppercase;
+    pointer-events: none;
+    z-index: 20;
+    opacity: 0;
+    transition: opacity 0.3s;
+    text-align: center;
+  }
+</style>
+</head>
+<body>
+
+<div id="loading-screen">
+  <div class="load-title">HANDY<span>AI</span></div>
+  <div class="load-bar-track"><div class="load-bar-fill"></div></div>
+  <div class="load-status" id="load-status">INITIALIZING MEDIAPIPE...</div>
+  <button id="start-btn" onclick="startCamera()">ACTIVATE CAMERA</button>
+</div>
+
+<div id="header">
+  <div id="logo">HANDY<span>AI</span></div>
+  <div id="mode-selector">
+    <button class="mode-btn active" onclick="setMode('play')" id="btn-play">PLAY</button>
+    <button class="mode-btn" onclick="setMode('shapes')" id="btn-shapes">SHAPES</button>
+    <button class="mode-btn" onclick="setMode('write')" id="btn-write">WRITE</button>
+  </div>
+  <div id="status-bar">
+    <div class="status-item">
+      <div class="status-dot" id="dot-cam"></div>CAM
+    </div>
+    <div class="status-item">
+      <div class="status-dot" id="dot-hands"></div>HANDS
+    </div>
+    <div class="status-item">
+      <div class="status-dot" id="dot-gesture"></div>GESTURE
+    </div>
+  </div>
+</div>
+
+<div id="canvas-container">
+  <video id="webcam" autoplay playsinline></video>
+  <canvas id="video-canvas"></canvas>
+  <canvas id="effect-canvas"></canvas>
+  <canvas id="draw-canvas"></canvas>
+  <canvas id="overlay-canvas"></canvas>
+  <div id="hud">
+    <div id="gesture-display"></div>
+    <div id="hint-panel">
+      <div class="hint-title" id="hint-title">PLAY MODE</div>
+      <div id="hint-lines"></div>
+    </div>
+  </div>
+  <div id="fps-counter">00 FPS</div>
+  <div id="notification"></div>
+</div>
+
+<script>
+// ─── State ────────────────────────────────────────────────────────────────────
+let mode = 'play';
+let hands = null;
+let camera = null;
+let handResults = null;
+let frameCount = 0, lastFpsTime = performance.now(), fps = 0;
+
+const videoEl = document.getElementById('webcam');
+const videoCanvas = document.getElementById('video-canvas');
+const effectCanvas = document.getElementById('effect-canvas');
+const drawCanvas = document.getElementById('draw-canvas');
+const overlayCanvas = document.getElementById('overlay-canvas');
+const vCtx = videoCanvas.getContext('2d');
+const eCtx = effectCanvas.getContext('2d');
+const dCtx = drawCanvas.getContext('2d');
+const oCtx = overlayCanvas.getContext('2d');
+
+// ─── Resize ───────────────────────────────────────────────────────────────────
+function resizeCanvases() {
+  const container = document.getElementById('canvas-container');
+  const w = container.clientWidth, h = container.clientHeight;
+  [videoCanvas, effectCanvas, drawCanvas, overlayCanvas].forEach(c => {
+    c.width = w; c.height = h;
+  });
+}
+resizeCanvases();
+window.addEventListener('resize', resizeCanvases);
+
+// ─── Hints per mode ───────────────────────────────────────────────────────────
+const hints = {
+  play: {
+    title: 'PLAY MODE',
+    lines: [
+      ['👌', 'PINCH → SHOCKWAVE'],
+      ['🤲', 'BOTH HANDS CLOSE → LIGHTNING'],
+      ['✋', 'OPEN PALMS → MANDALA'],
+    ]
+  },
+  shapes: {
+    title: 'SHAPES MODE',
+    lines: [
+      ['🤟', 'HEART HANDS → HEART BURST'],
+      ['✌️', 'PEACE SIGN → STAR TRAIL'],
+      ['✊', 'BOTH FISTS → SUPERNOVA'],
+    ]
+  },
+  write: {
+    title: 'WRITE MODE',
+    lines: [
+      ['☝️', 'INDEX UP → DRAW'],
+      ['👌', 'PINCH → LIFT PEN'],
+      ['🖐', 'SHAKE PALM → CLEAR'],
+    ]
+  }
+};
+
+function updateHints() {
+  const h = hints[mode];
+  document.getElementById('hint-title').textContent = h.title;
+  document.getElementById('hint-lines').innerHTML = h.lines
+    .map(([icon, text]) =>
+      `<div class="hint-line"><span class="hint-icon">${icon}</span><span>${text}</span></div>`
+    ).join('');
+}
+updateHints();
+
+function setMode(m) {
+  mode = m;
+  ['play','shapes','write'].forEach(id => {
+    document.getElementById('btn-' + id).classList.toggle('active', id === m);
+  });
+  updateHints();
+  if (m !== 'write') {
+    // Clear draw canvas
+    const c = drawCanvas;
+    dCtx.clearRect(0, 0, c.width, c.height);
+  }
+  showNotification(m.toUpperCase() + ' MODE', '#00e5ff');
+}
+
+// ─── Particles & Effects ──────────────────────────────────────────────────────
+let particles = [];
+let shockwaves = [];
+let lightningArcs = [];
+let mandalas = [];
+let drawPaths = [];
+let currentPath = null;
+let penDown = false;
+let prevHandPos = null;
+let shakeTimer = 0;
+
+// ─── Gesture tracking ─────────────────────────────────────────────────────────
+let gestureHistory = [];
+let lastGesture = '';
+let gestureCooldown = 0;
+let handShakePos = null;
+let handShakeFrames = [];
+
+// ─── Notification ─────────────────────────────────────────────────────────────
+let notifTimeout = null;
+function showNotification(text, color = '#ff00c8') {
+  const el = document.getElementById('notification');
+  el.textContent = text;
+  el.style.color = color;
+  el.style.textShadow = `0 0 30px ${color}, 0 0 60px ${color}`;
+  el.style.opacity = '1';
+  clearTimeout(notifTimeout);
+  notifTimeout = setTimeout(() => el.style.opacity = '0', 1500);
+}
+
+function setDot(id, on) {
+  document.getElementById('dot-' + id).classList.toggle('active', on);
+}
+
+// ─── Landmark helpers ─────────────────────────────────────────────────────────
+function lm(landmarks, i) {
+  const l = landmarks[i];
+  return { x: (1 - l.x) * overlayCanvas.width, y: l.y * overlayCanvas.height };
+}
+
+function dist(a, b) {
+  return Math.hypot(a.x - b.x, a.y - b.y);
+}
+
+function isPinching(landmarks) {
+  const thumb = lm(landmarks, 4);
+  const index = lm(landmarks, 8);
+  return dist(thumb, index) < overlayCanvas.width * 0.05;
+}
+
+function isIndexPointing(landmarks) {
+  // Index extended, others curled
+  const tip8 = lm(landmarks, 8);
+  const pip7 = lm(landmarks, 6);
+  const tip12 = lm(landmarks, 12);
+  const pip11 = lm(landmarks, 10);
+  const tip16 = lm(landmarks, 16);
+  const pip15 = lm(landmarks, 14);
+  const tip20 = lm(landmarks, 20);
+  const pip19 = lm(landmarks, 18);
+  const indexUp = tip8.y < pip7.y;
+  const midCurled = tip12.y > pip11.y;
+  const ringCurled = tip16.y > pip15.y;
+  const pinkyCurled = tip20.y > pip19.y;
+  return indexUp && midCurled && ringCurled && pinkyCurled;
+}
+
+function isPeaceSign(landmarks) {
+  const tip8 = lm(landmarks, 8), pip7 = lm(landmarks, 6);
+  const tip12 = lm(landmarks, 12), pip11 = lm(landmarks, 10);
+  const tip16 = lm(landmarks, 16), pip15 = lm(landmarks, 14);
+  const tip20 = lm(landmarks, 20), pip19 = lm(landmarks, 18);
+  return tip8.y < pip7.y && tip12.y < pip11.y && tip16.y > pip15.y && tip20.y > pip19.y;
+}
+
+function isOpenPalm(landmarks) {
+  const tips = [8, 12, 16, 20];
+  const pips = [6, 10, 14, 18];
+  return tips.every((t, i) => lm(landmarks, t).y < lm(landmarks, pips[i]).y);
+}
+
+function isFist(landmarks) {
+  const tips = [8, 12, 16, 20];
+  const pips = [6, 10, 14, 18];
+  return tips.every((t, i) => lm(landmarks, t).y > lm(landmarks, pips[i]).y);
+}
+
+function handCenter(landmarks) {
+  const pts = [0, 5, 9, 13, 17].map(i => lm(landmarks, i));
+  return {
+    x: pts.reduce((s, p) => s + p.x, 0) / pts.length,
+    y: pts.reduce((s, p) => s + p.y, 0) / pts.length
+  };
+}
+
+// ─── Particle class ───────────────────────────────────────────────────────────
+class Particle {
+  constructor(x, y, vx, vy, color, life, size) {
+    this.x = x; this.y = y;
+    this.vx = vx; this.vy = vy;
+    this.color = color;
+    this.life = life; this.maxLife = life;
+    this.size = size;
+  }
+  update() {
+    this.x += this.vx; this.y += this.vy;
+    this.vy += 0.15;
+    this.vx *= 0.98;
+    this.life--;
+    return this.life > 0;
+  }
+  draw(ctx) {
+    const a = this.life / this.maxLife;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.fillStyle = this.color;
+    ctx.shadowColor = this.color;
+    ctx.shadowBlur = this.size * 2;
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.size * a, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ─── Shockwave ────────────────────────────────────────────────────────────────
+class Shockwave {
+  constructor(x, y, color) {
+    this.x = x; this.y = y;
+    this.r = 0; this.maxR = overlayCanvas.width * 0.35;
+    this.life = 60; this.maxLife = 60;
+    this.color = color;
+  }
+  update() { this.r += this.maxR / this.maxLife; this.life--; return this.life > 0; }
+  draw(ctx) {
+    const a = (this.life / this.maxLife) * 0.8;
+    ctx.save();
+    ctx.globalAlpha = a;
+    ctx.strokeStyle = this.color;
+    ctx.shadowColor = this.color;
+    ctx.shadowBlur = 20;
+    ctx.lineWidth = 3 * (this.life / this.maxLife);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r, 0, Math.PI * 2);
+    ctx.stroke();
+    // Second ring
+    ctx.globalAlpha = a * 0.4;
+    ctx.lineWidth = 8 * (this.life / this.maxLife);
+    ctx.beginPath();
+    ctx.arc(this.x, this.y, this.r * 0.85, 0, Math.PI * 2);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+// ─── Lightning ────────────────────────────────────────────────────────────────
+function drawLightning(ctx, x1, y1, x2, y2, branches, color) {
+  if (branches <= 0 || dist({x:x1,y:y1},{x:x2,y:y2}) < 5) return;
+  const mx = (x1 + x2) / 2 + (Math.random() - 0.5) * 60;
+  const my = (y1 + y2) / 2 + (Math.random() - 0.5) * 60;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1); ctx.lineTo(mx, my); ctx.lineTo(x2, y2);
+  ctx.strokeStyle = color;
+  ctx.lineWidth = branches;
+  ctx.shadowColor = color;
+  ctx.shadowBlur = 15;
+  ctx.stroke();
+  if (Math.random() < 0.4) {
+    const bx = mx + (Math.random() - 0.5) * 80;
+    const by = my + (Math.random() - 0.5) * 80;
+    ctx.beginPath();
+    ctx.moveTo(mx, my); ctx.lineTo(bx, by);
+    ctx.lineWidth = branches * 0.5;
+    ctx.stroke();
+  }
+  drawLightning(ctx, x1, y1, mx, my, branches - 1, color);
+  drawLightning(ctx, mx, my, x2, y2, branches - 1, color);
+}
+
+// ─── Mandala ──────────────────────────────────────────────────────────────────
+class Mandala {
+  constructor(x, y) {
+    this.x = x; this.y = y;
+    this.angle = 0;
+    this.life = 120; this.maxLife = 120;
+    this.r = 0; this.maxR = 80;
+  }
+  update() {
+    this.angle += 0.04;
+    this.r = Math.min(this.r + 2, this.maxR);
+    this.life--;
+    return this.life > 0;
+  }
+  draw(ctx) {
+    const a = this.life / this.maxLife;
+    const petals = 8;
+    ctx.save();
+    ctx.translate(this.x, this.y);
+    ctx.rotate(this.angle);
+    ctx.globalAlpha = a * 0.8;
+    for (let i = 0; i < petals; i++) {
+      const angle = (i / petals) * Math.PI * 2;
+      const colors = ['#00ff9f','#00e5ff','#ff00c8','#ffee00'];
+      ctx.strokeStyle = colors[i % 4];
+      ctx.shadowColor = colors[i % 4];
+      ctx.shadowBlur = 10;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.ellipse(
+        Math.cos(angle) * this.r * 0.5,
+        Math.sin(angle) * this.r * 0.5,
+        this.r * 0.5, this.r * 0.25,
+        angle, 0, Math.PI * 2
+      );
+      ctx.stroke();
+    }
+    // Center dot
+    ctx.beginPath();
+    ctx.arc(0, 0, 6 * a, 0, Math.PI * 2);
+    ctx.fillStyle = '#00e5ff';
+    ctx.shadowColor = '#00e5ff';
+    ctx.shadowBlur = 20;
+    ctx.fill();
+    ctx.restore();
+  }
+}
+
+// ─── Spawn effects ─────────────────────────────────────────────────────────────
+function spawnShockwave(x, y) {
+  const colors = ['#00ff9f','#00e5ff','#ff00c8'];
+  const c = colors[Math.floor(Math.random() * colors.length)];
+  shockwaves.push(new Shockwave(x, y, c));
+  for (let i = 0; i < 20; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 3 + Math.random() * 6;
+    particles.push(new Particle(x, y, Math.cos(a)*spd, Math.sin(a)*spd - 2, c, 40 + Math.random()*20, 2 + Math.random()*3));
+  }
+}
+
+function spawnHeartBurst(x, y) {
+  const colors = ['#ff00c8','#ff6680','#ffaacc','#ff3366'];
+  for (let i = 0; i < 50; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 2 + Math.random() * 8;
+    const c = colors[Math.floor(Math.random() * colors.length)];
+    particles.push(new Particle(x, y, Math.cos(a)*spd, Math.sin(a)*spd - 3, c, 60, 3+Math.random()*4));
+  }
+  shockwaves.push(new Shockwave(x, y, '#ff00c8'));
+  showNotification('♥ HEART ♥', '#ff00c8');
+}
+
+function spawnStarTrail(x, y) {
+  for (let arm = 0; arm < 5; arm++) {
+    const a = (arm / 5) * Math.PI * 2 - Math.PI / 2;
+    for (let j = 0; j < 8; j++) {
+      const spd = (j + 1) * 1.5;
+      const jitter = (Math.random() - 0.5) * 0.5;
+      particles.push(new Particle(x, y,
+        Math.cos(a + jitter) * spd,
+        Math.sin(a + jitter) * spd,
+        '#ffee00', 50 + j*3, 2 + j * 0.3
+      ));
+    }
+  }
+  showNotification('★ STAR ★', '#ffee00');
+}
+
+function spawnSupernova(x, y) {
+  const colors = ['#ff6600','#ffee00','#ff3300','#ffffff'];
+  shockwaves.push(new Shockwave(x, y, '#ff6600'));
+  shockwaves.push(new Shockwave(x, y, '#ffee00'));
+  for (let i = 0; i < 80; i++) {
+    const a = Math.random() * Math.PI * 2;
+    const spd = 2 + Math.random() * 12;
+    const c = colors[Math.floor(Math.random() * colors.length)];
+    particles.push(new Particle(x, y, Math.cos(a)*spd, Math.sin(a)*spd - 1, c, 80, 2+Math.random()*5));
+  }
+  showNotification('✦ SUPERNOVA ✦', '#ff6600');
+}
+
+function spawnMandala(x, y) {
+  mandalas.push(new Mandala(x, y));
+}
+
+// ─── Draw trail fading ─────────────────────────────────────────────────────────
+function fadeDrawCanvas() {
+  dCtx.save();
+  dCtx.globalCompositeOperation = 'destination-out';
+  dCtx.fillStyle = 'rgba(0,0,0,0.008)';
+  dCtx.fillRect(0, 0, drawCanvas.width, drawCanvas.height);
+  dCtx.restore();
+}
+
+// ─── Heart shape detector (two hands form heart) ──────────────────────────────
+function detectHeartGesture(multiHands) {
+  if (multiHands.length < 2) return false;
+  const [h1, h2] = multiHands;
+  const c1 = handCenter(h1), c2 = handCenter(h2);
+  const handDist = dist(c1, c2);
+  // Check thumbs close and index fingers pointed outward
+  const t1 = lm(h1, 4), t2 = lm(h2, 4);
+  const thumbDist = dist(t1, t2);
+  return handDist < overlayCanvas.width * 0.25 && thumbDist < overlayCanvas.width * 0.12;
+}
+
+// ─── Main gesture processing ───────────────────────────────────────────────────
+let pinchActive = [false, false];
+let pinchCooldown = [0, 0];
+let lightningCooldown = 0;
+let mandalaCooldown = 0;
+let heartCooldown = 0;
+let peaceCooldown = 0;
+let fistCooldown = 0;
+
+function processGestures(multiHandLandmarks, multiHandedness) {
+  if (!multiHandLandmarks || multiHandLandmarks.length === 0) {
+    setDot('hands', false);
+    setDot('gesture', false);
+    document.getElementById('gesture-display').textContent = '';
+    prevHandPos = null;
+    return;
+  }
+
+  setDot('hands', true);
+
+  if (gestureCooldown > 0) gestureCooldown--;
+  if (lightningCooldown > 0) lightningCooldown--;
+  if (mandalaCooldown > 0) mandalaCooldown--;
+  if (heartCooldown > 0) heartCooldown--;
+  if (peaceCooldown > 0) peaceCooldown--;
+  if (fistCooldown > 0) fistCooldown--;
+  pinchCooldown = pinchCooldown.map(c => Math.max(0, c - 1));
+
+  const gestureEl = document.getElementById('gesture-display');
+
+  // ── PLAY MODE ──────────────────────────────────────────────────────────────
+  if (mode === 'play') {
+    // Pinch shockwave per hand
+    multiHandLandmarks.forEach((lmarks, i) => {
+      const pinching = isPinching(lmarks);
+      if (pinching && !pinchActive[i] && pinchCooldown[i] === 0) {
+        pinchActive[i] = true;
+        pinchCooldown[i] = 25;
+        const tip = lm(lmarks, 8);
+        spawnShockwave(tip.x, tip.y);
+        setDot('gesture', true);
+        gestureEl.textContent = 'SHOCKWAVE';
+      } else if (!pinching) {
+        pinchActive[i] = false;
+      }
+    });
+
+    // Two hands close → lightning + mandala
+    if (multiHandLandmarks.length >= 2) {
+      const c1 = handCenter(multiHandLandmarks[0]);
+      const c2 = handCenter(multiHandLandmarks[1]);
+      const d = dist(c1, c2);
+      const threshold = overlayCanvas.width * 0.2;
+
+      if (d < threshold) {
+        // Lightning arcs
+        if (lightningCooldown === 0) {
+          lightningCooldown = 4;
+          eCtx.save();
+          eCtx.globalAlpha = 0.9;
+          drawLightning(eCtx, c1.x, c1.y, c2.x, c2.y, 4, '#00e5ff');
+          drawLightning(eCtx, c1.x, c1.y, c2.x, c2.y, 3, '#ff00c8');
+          eCtx.restore();
+          lightningArcs.push({ life: 6 });
+          gestureEl.textContent = '⚡ LIGHTNING';
+        }
+        // Mandala between hands
+        if (mandalaCooldown === 0) {
+          mandalaCooldown = 80;
+          const mx = (c1.x + c2.x) / 2;
+          const my = (c1.y + c2.y) / 2;
+          spawnMandala(mx, my);
+        }
+      }
+    }
+
+    // Open palms → ambient particle rain
+    multiHandLandmarks.forEach(lmarks => {
+      if (isOpenPalm(lmarks)) {
+        const c = handCenter(lmarks);
+        if (Math.random() < 0.3) {
+          const colors = ['#00ff9f', '#00e5ff', '#ff00c8'];
+          const col = colors[Math.floor(Math.random() * 3)];
+          particles.push(new Particle(
+            c.x + (Math.random()-0.5)*60,
+            c.y,
+            (Math.random()-0.5)*3,
+            -1 - Math.random()*3,
+            col, 60, 2
+          ));
+        }
+      }
+    });
+  }
+
+  // ── SHAPES MODE ────────────────────────────────────────────────────────────
+  else if (mode === 'shapes') {
+    // Heart gesture — two hands close with thumbs touching
+    if (detectHeartGesture(multiHandLandmarks) && heartCooldown === 0) {
+      heartCooldown = 60;
+      const c1 = handCenter(multiHandLandmarks[0]);
+      const c2 = handCenter(multiHandLandmarks[1]);
+      spawnHeartBurst((c1.x + c2.x) / 2, (c1.y + c2.y) / 2);
+      gestureEl.textContent = '♥ HEART';
+      setDot('gesture', true);
+    }
+
+    // Peace sign → star trail
+    multiHandLandmarks.forEach(lmarks => {
+      if (isPeaceSign(lmarks) && peaceCooldown === 0) {
+        peaceCooldown = 40;
+        const tip = lm(lmarks, 8);
+        spawnStarTrail(tip.x, tip.y);
+        gestureEl.textContent = '✌ PEACE';
+        setDot('gesture', true);
+      }
+    });
+
+    // Both fists → supernova
+    if (multiHandLandmarks.length >= 2 &&
+        isFist(multiHandLandmarks[0]) && isFist(multiHandLandmarks[1]) &&
+        fistCooldown === 0) {
+      fistCooldown = 80;
+      const c1 = handCenter(multiHandLandmarks[0]);
+      const c2 = handCenter(multiHandLandmarks[1]);
+      spawnSupernova((c1.x + c2.x) / 2, (c1.y + c2.y) / 2);
+      gestureEl.textContent = '✦ SUPERNOVA';
+      setDot('gesture', true);
+    }
+  }
+
+  // ── WRITE MODE ─────────────────────────────────────────────────────────────
+  else if (mode === 'write') {
+    const lmarks = multiHandLandmarks[0];
+    const indexUp = isIndexPointing(lmarks);
+    const pinching = isPinching(lmarks);
+    const palmOpen = isOpenPalm(lmarks);
+    const tip = lm(lmarks, 8);
+    const c = handCenter(lmarks);
+
+    // Shake detection
+    if (palmOpen) {
+      handShakeFrames.push({ x: c.x, y: c.y });
+      if (handShakeFrames.length > 12) handShakeFrames.shift();
+      if (handShakeFrames.length >= 10) {
+        const xs = handShakeFrames.map(p => p.x);
+        const range = Math.max(...xs) - Math.min(...xs);
+        if (range > overlayCanvas.width * 0.07) {
+          // Clear!
+          dCtx.clearRect(0, 0, drawCanvas.width, drawCanvas.height);
+          handShakeFrames = [];
+          gestureEl.textContent = '🖐 CLEARED';
+          showNotification('CANVAS CLEARED', '#00ff9f');
+        }
+      }
+    } else {
+      handShakeFrames = [];
+    }
+
+    if (pinching) {
+      // Pen up
+      penDown = false;
+      currentPath = null;
+      gestureEl.textContent = '✊ PEN UP';
+    } else if (indexUp) {
+      penDown = true;
+      gestureEl.textContent = '☝ DRAWING';
+      setDot('gesture', true);
+
+      if (!currentPath) {
+        currentPath = [];
+        drawPaths.push(currentPath);
+      }
+      currentPath.push({ x: tip.x, y: tip.y });
+
+      // Draw trail
+      if (currentPath.length >= 2) {
+        const prev = currentPath[currentPath.length - 2];
+        const curr = currentPath[currentPath.length - 1];
+        const hue = (Date.now() / 30) % 360;
+        const strokeColor = `hsl(${hue},100%,65%)`;
+
+        dCtx.save();
+        dCtx.shadowColor = strokeColor;
+        dCtx.shadowBlur = 12;
+        dCtx.strokeStyle = strokeColor;
+        dCtx.lineWidth = 3;
+        dCtx.lineCap = 'round';
+        dCtx.lineJoin = 'round';
+        dCtx.beginPath();
+        dCtx.moveTo(prev.x, prev.y);
+        dCtx.lineTo(curr.x, curr.y);
+        dCtx.stroke();
+
+        // Sparkle
+        if (Math.random() < 0.3) {
+          particles.push(new Particle(
+            curr.x + (Math.random()-0.5)*8,
+            curr.y + (Math.random()-0.5)*8,
+            (Math.random()-0.5)*2, -0.5 - Math.random()*2,
+            strokeColor, 25, 1.5
+          ));
+        }
+        dCtx.restore();
+      }
+    } else {
+      penDown = false;
+      currentPath = null;
+    }
+  }
+}
+
+// ─── Draw hand skeleton overlay ───────────────────────────────────────────────
+function drawHandOverlay(multiHandLandmarks) {
+  oCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  if (!multiHandLandmarks) return;
+
+  const connections = [
+    [0,1],[1,2],[2,3],[3,4],
+    [0,5],[5,6],[6,7],[7,8],
+    [0,9],[9,10],[10,11],[11,12],
+    [0,13],[13,14],[14,15],[15,16],
+    [0,17],[17,18],[18,19],[19,20],
+    [5,9],[9,13],[13,17]
+  ];
+
+  multiHandLandmarks.forEach((landmarks, hi) => {
+    const color = hi === 0 ? '#00e5ff' : '#ff00c8';
+
+    // Connections
+    oCtx.save();
+    oCtx.strokeStyle = color;
+    oCtx.shadowColor = color;
+    oCtx.shadowBlur = 8;
+    oCtx.lineWidth = 1.5;
+    oCtx.globalAlpha = 0.5;
+    connections.forEach(([a, b]) => {
+      const pa = lm(landmarks, a), pb = lm(landmarks, b);
+      oCtx.beginPath();
+      oCtx.moveTo(pa.x, pa.y);
+      oCtx.lineTo(pb.x, pb.y);
+      oCtx.stroke();
+    });
+    oCtx.restore();
+
+    // Joints
+    landmarks.forEach((_, i) => {
+      const p = lm(landmarks, i);
+      const isTip = [4,8,12,16,20].includes(i);
+      oCtx.save();
+      oCtx.beginPath();
+      oCtx.arc(p.x, p.y, isTip ? 5 : 3, 0, Math.PI * 2);
+      oCtx.fillStyle = isTip ? '#ffffff' : color;
+      oCtx.shadowColor = color;
+      oCtx.shadowBlur = isTip ? 15 : 8;
+      oCtx.globalAlpha = 0.8;
+      oCtx.fill();
+      oCtx.restore();
+    });
+  });
+}
+
+// ─── Main render loop ─────────────────────────────────────────────────────────
+let lastTime = 0;
+function renderLoop(ts) {
+  requestAnimationFrame(renderLoop);
+  const dt = ts - lastTime; lastTime = ts;
+
+  // FPS
+  frameCount++;
+  if (ts - lastFpsTime >= 1000) {
+    fps = frameCount;
+    frameCount = 0;
+    lastFpsTime = ts;
+    document.getElementById('fps-counter').textContent = String(fps).padStart(2, '0') + ' FPS';
+  }
+
+  // Effect canvas - fade
+  eCtx.save();
+  eCtx.globalCompositeOperation = 'destination-out';
+  eCtx.fillStyle = 'rgba(0,0,0,0.08)';
+  eCtx.fillRect(0, 0, effectCanvas.width, effectCanvas.height);
+  eCtx.restore();
+
+  // Particles
+  eCtx.save();
+  particles = particles.filter(p => {
+    const alive = p.update();
+    if (alive) p.draw(eCtx);
+    return alive;
+  });
+  eCtx.restore();
+
+  // Shockwaves
+  shockwaves = shockwaves.filter(s => {
+    const alive = s.update();
+    if (alive) s.draw(eCtx);
+    return alive;
+  });
+
+  // Mandalas
+  mandalas = mandalas.filter(m => {
+    const alive = m.update();
+    if (alive) m.draw(eCtx);
+    return alive;
+  });
+
+  // Lightning cleanup
+  lightningArcs = lightningArcs.filter(l => {
+    l.life--;
+    return l.life > 0;
+  });
+
+  // Write mode fade (very slow canvas fade)
+  if (mode === 'write') {
+    // no auto fade in write mode
+  }
+
+  // Hand overlay
+  if (handResults && handResults.multiHandLandmarks) {
+    processGestures(handResults.multiHandLandmarks, handResults.multiHandedness);
+    drawHandOverlay(handResults.multiHandLandmarks);
+  } else {
+    oCtx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
+  }
+}
+requestAnimationFrame(renderLoop);
+
+// ─── MediaPipe setup ──────────────────────────────────────────────────────────
+function initMediaPipe() {
+  document.getElementById('load-status').textContent = 'LOADING NEURAL MODELS...';
+
+  hands = new Hands({
+    locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands@0.4.1646424915/${file}`
+  });
+
+  hands.setOptions({
+    maxNumHands: 2,
+    modelComplexity: 1,
+    minDetectionConfidence: 0.7,
+    minTrackingConfidence: 0.6
+  });
+
+  hands.onResults(results => {
+    handResults = results;
+
+    // Draw mirrored video to video canvas
+    vCtx.save();
+    vCtx.translate(videoCanvas.width, 0);
+    vCtx.scale(-1, 1);
+    vCtx.drawImage(results.image, 0, 0, videoCanvas.width, videoCanvas.height);
+    vCtx.restore();
+  });
+
+  document.getElementById('load-status').textContent = 'READY — ALLOW CAMERA ACCESS';
+  document.getElementById('start-btn').style.display = 'block';
+  const loadBar = document.querySelector('.load-bar-fill');
+  loadBar.style.animationPlayState = 'paused';
+  loadBar.style.left = '0';
+  loadBar.style.background = 'var(--neon-green)';
+  loadBar.style.width = '100%';
+  loadBar.style.transition = 'none';
+}
+
+async function startCamera() {
+  const btn = document.getElementById('start-btn');
+  btn.textContent = 'CONNECTING...';
+  btn.disabled = true;
+
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ video: { width: 1280, height: 720 }, audio: false });
+    videoEl.srcObject = stream;
+    await videoEl.play();
+
+    camera = new Camera(videoEl, {
+      onFrame: async () => { await hands.send({ image: videoEl }); },
+      width: 1280, height: 720
+    });
+    await camera.start();
+
+    setDot('cam', true);
+    document.getElementById('loading-screen').style.display = 'none';
+    showNotification('HANDY AI ONLINE', '#00ff9f');
+  } catch (e) {
+    btn.textContent = 'CAMERA DENIED — RETRY';
+    btn.disabled = false;
+    document.getElementById('load-status').textContent = 'ERROR: ' + e.message;
+  }
+}
+
+// Init on load
+window.addEventListener('load', initMediaPipe);
+</script>
+</body>
+</html>
